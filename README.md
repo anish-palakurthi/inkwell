@@ -1,8 +1,11 @@
 # inkwell
 
-Handwriting input for an inertial stylus. The pen streams motion from a 6-axis
-IMU and a tip force sensor over Bluetooth Low Energy; inkwell reconstructs what
-was written and types it into whichever application has focus.
+Handwriting input for an inertial stylus.
 
-It is a driver, not an app. There is no window and no canvas — the output is
-keystrokes.
+Sessions can be recorded off the wire and replayed later, so the rest of the
+pipeline can be worked on without the pen in hand.
+
+```
+inkwell --record capture.jsonl live
+inkwell replay capture.jsonl
+```
