@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from inkwell.pipeline import Pipeline, run_session
 from inkwell.session import SessionWriter, read_session
@@ -11,7 +10,7 @@ def char_accuracy(expected, got):
     got = got.replace(" ", "")
     if not expected:
         return 0.0
-    matched = sum(1 for a, b in zip(expected, got) if a == b)
+    matched = sum(1 for a, b in zip(expected, got, strict=False) if a == b)
     return matched / len(expected)
 
 

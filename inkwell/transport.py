@@ -19,7 +19,7 @@ import asyncio
 import queue
 import threading
 import time
-from typing import Iterator
+from collections.abc import Iterator
 
 try:
     from bleak import BleakClient, BleakScanner

@@ -134,7 +134,7 @@ def test_streaming_and_batch_agree():
 
     streamed = StrokeSegmenter()
     out = []
-    for f, t in zip(force, times):
+    for f, t in zip(force, times, strict=True):
         out.extend(streamed.push(float(f), float(t)))
     out.extend(streamed.flush())
 

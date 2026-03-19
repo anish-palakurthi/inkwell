@@ -199,7 +199,7 @@ class SyntheticPen:
             if strokes is None:
                 continue
 
-            for i, stroke in enumerate(strokes):
+            for stroke in strokes:
                 placed = stroke * scale + np.array([cursor_x, 0.0])
 
                 fly = min(max(pending_gap * 0.6, 0.03), pending_gap)

@@ -40,7 +40,7 @@ class Injector(ABC):
     def close(self) -> None:
         return None
 
-    def __enter__(self) -> "Injector":
+    def __enter__(self) -> Injector:
         return self
 
     def __exit__(self, *exc) -> None:
