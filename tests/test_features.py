@@ -3,6 +3,7 @@ import pytest
 
 from inkwell.features import (
     RESAMPLE_POINTS,
+    PenPath,
     character_paths,
     character_trajectory,
     integrate_stroke,
@@ -12,7 +13,6 @@ from inkwell.features import (
     remove_slow_drift,
     resample_path,
     rotate_in_plane,
-    PenPath,
 )
 
 

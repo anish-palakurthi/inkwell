@@ -14,9 +14,9 @@ process dies mid-session.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 import numpy as np
 
@@ -40,7 +40,7 @@ class SessionWriter:
         self._fh = None
         self.frames_written = 0
 
-    def __enter__(self) -> "SessionWriter":
+    def __enter__(self) -> SessionWriter:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.path.open("w", encoding="utf-8")
         header = {"format": FORMAT_VERSION, "meta": self._meta}

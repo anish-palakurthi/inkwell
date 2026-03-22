@@ -213,7 +213,7 @@ class TemplateSet:
         Path(path).write_text(json.dumps(payload))
 
     @classmethod
-    def load(cls, path: str | Path) -> "TemplateSet":
+    def load(cls, path: str | Path) -> TemplateSet:
         payload = json.loads(Path(path).read_text())
         return cls(
             [
@@ -227,7 +227,7 @@ class TemplateSet:
         )
 
     @classmethod
-    def builtin(cls) -> "TemplateSet":
+    def builtin(cls) -> TemplateSet:
         """The geometric alphabet above."""
         ts = cls()
         for label, strokes in _ALPHABET.items():

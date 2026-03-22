@@ -46,7 +46,7 @@ def cmd_simulate(args) -> int:
         print(f"  {pipeline.stats}", file=sys.stderr)
         expected = args.text.replace(" ", "")
         got = pipeline.text.strip().replace(" ", "")
-        matched = sum(1 for a, b in zip(expected, got) if a == b)
+        matched = sum(1 for a, b in zip(expected, got, strict=False) if a == b)
         denominator = max(len(expected), 1)
         print(f"  character accuracy: {matched}/{len(expected)} ({matched / denominator:.0%})", file=sys.stderr)
     return 0

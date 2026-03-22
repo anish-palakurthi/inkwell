@@ -1,6 +1,5 @@
 import json
 
-import numpy as np
 import pytest
 
 from inkwell.protocol import build_frame

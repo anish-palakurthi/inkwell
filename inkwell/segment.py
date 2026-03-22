@@ -90,7 +90,7 @@ def _split_at(items: list, starts: list[int]) -> list[list]:
     if not items:
         return []
     bounds = list(starts) + [len(items)]
-    return [items[a:b] for a, b in zip(bounds, bounds[1:]) if b > a]
+    return [items[a:b] for a, b in zip(bounds, bounds[1:], strict=False) if b > a]
 
 
 class TipBaseline:
@@ -279,7 +279,7 @@ def segment_session(
 
     seg = StrokeSegmenter(config)
     strokes: list[Stroke] = []
-    for f, t, s in zip(force, times, status_arr):
+    for f, t, s in zip(force, times, status_arr, strict=True):
         strokes.extend(seg.push(float(f), float(t), int(s)))
     strokes.extend(seg.flush())
 

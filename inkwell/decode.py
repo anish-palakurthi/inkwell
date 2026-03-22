@@ -129,7 +129,7 @@ class Lexicon:
     __slots__ = ("_children", "_terminal", "_logprior", "_size")
 
     def __init__(self, words: list[str] | None = None, priors: dict[str, float] | None = None) -> None:
-        self._children: dict[str, "Lexicon"] = {}
+        self._children: dict[str, Lexicon] = {}
         self._terminal = False
         self._logprior = 0.0
         self._size = 0
@@ -152,7 +152,7 @@ class Lexicon:
         node._terminal = True
         node._logprior = logprior
 
-    def walk(self, ch: str) -> "Lexicon | None":
+    def walk(self, ch: str) -> Lexicon | None:
         return self._children.get(ch)
 
     @property

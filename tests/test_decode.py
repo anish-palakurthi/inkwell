@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from inkwell.decode import (
-    CharCandidate,
     CharacterMatcher,
+    CharCandidate,
     Lexicon,
     decode_word,
     default_lexicon,
@@ -85,7 +85,7 @@ def test_lexicon_membership():
 
 def _candidates(*rows):
     """Each row is (label, cost) pairs for one character position."""
-    return [[CharCandidate(label=l, cost=c) for l, c in row] for row in rows]
+    return [[CharCandidate(label=lab, cost=cost) for lab, cost in row] for row in rows]
 
 
 def test_decode_prefers_a_lexicon_word_over_a_non_word():
