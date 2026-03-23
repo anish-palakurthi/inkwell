@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 — 2026-03-23
+
+CI on Python 3.10–3.12, ruff, coverage, and a dependency audit. Lint findings
+from turning that on are fixed.
+
 ## 0.2.0 — 2026-02-08
 
 End-to-end pipeline: reconstruction, DTW decode, revision, and injection.

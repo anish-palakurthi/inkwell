@@ -1,0 +1,25 @@
+name: Bug
+description: Something reconstructs, decodes, or injects wrongly
+labels: ["bug"]
+body:
+  - type: textarea
+    id: seen
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: inkwell version
+      placeholder: "0.4.1"
+  - type: markdown
+    attributes:
+      value: |
+        A recorded session (`inkwell --record session.jsonl`) is the most useful attachment.
