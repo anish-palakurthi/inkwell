@@ -47,6 +47,11 @@ SAMPLE_HISTORY = 2048
 #: assuming the surface is level.
 PLANE_MIN_SAMPLES = 256
 
+#: Pen-down samples required before a plane estimate is attempted. Lower than
+#: PLANE_MIN_SAMPLES because contact samples are a minority of a session -- a
+#: writer spends a good share of it with the tip in the air.
+PLANE_MIN_CONTACT_SAMPLES = 96
+
 #: Rotations tried when the text direction is not yet known. There is no
 #: magnetometer, so nothing observes which way along the page the writing runs,
 #: and it has to be recovered from the letters themselves. This resolution only
@@ -99,6 +104,7 @@ class Pipeline:
 
         self._times: deque[float] = deque(maxlen=SAMPLE_HISTORY)
         self._linear: deque[np.ndarray] = deque(maxlen=SAMPLE_HISTORY)
+        self._contact: deque[bool] = deque(maxlen=SAMPLE_HISTORY)
         self._base_index = 0
 
         self._pending: list[Stroke] = []
@@ -145,6 +151,7 @@ class Pipeline:
             completed.extend(
                 self.segmenter.push(float(frame.tip[i]), float(times[i]), int(frame.tip_status[i]))
             )
+            self._contact.append(self.segmenter.contact)
 
         self._refresh_plane()
 
@@ -179,9 +186,26 @@ class Pipeline:
     # -- internals -----------------------------------------------------------
 
     def _refresh_plane(self) -> None:
+        """Re-estimate the writing surface from recent pen-down motion.
+
+        Contact samples only. The estimator finds the plane the tip moves in and
+        refuses when motion is too three-dimensional to have a plane at all --
+        which is precisely what pen-up motion looks like, because the tip arcs
+        off the page and back between strokes. Feeding it everything made it
+        reject five windows out of six, and a rejected window leaves the
+        previous normal standing, so the whole pipeline would quietly keep using
+        a stale plane while appearing to track one.
+        """
         if len(self._linear) < PLANE_MIN_SAMPLES:
             return
-        recent = np.array(list(self._linear)[-PLANE_MIN_SAMPLES:])
+
+        linear = list(self._linear)
+        contact = list(self._contact)
+        window = [linear[i] for i in range(len(linear)) if i < len(contact) and contact[i]]
+        if len(window) < PLANE_MIN_CONTACT_SAMPLES:
+            return
+
+        recent = np.array(window[-PLANE_MIN_SAMPLES:])
         normal = estimate_writing_plane(recent)
         if normal is not None:
             # SVD hands back an arbitrary sign, and a flipped normal mirrors

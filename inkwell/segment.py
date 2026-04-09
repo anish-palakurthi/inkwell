@@ -144,6 +144,15 @@ class StrokeSegmenter:
         self._pending_up_time: float | None = None
         self.index = 0
 
+    @property
+    def contact(self) -> bool:
+        """Whether the tip is currently on the page.
+
+        Read by the plane estimator, which must only look at samples where the
+        tip really was in the plane it is trying to find.
+        """
+        return self._down
+
     def push(
         self,
         force: float,

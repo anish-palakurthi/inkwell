@@ -115,3 +115,124 @@ def test_empty_input_yields_empty_output():
     result = run_session(iter([]))
     assert result.text.strip() == ""
     assert result.stats.strokes == 0
+
+
+def test_plane_is_estimated_from_pen_down_samples_only():
+    """Regression: pen-up arcs made the plane estimator refuse every window.
+
+    The estimator looks for the plane the tip moves in and refuses when the
+    motion is too three-dimensional to have one. Pen-up motion is exactly that
+    -- the tip arcs off the page between strokes -- so feeding it every sample
+    made it reject almost everything, and a rejection leaves the previous normal
+    standing. The pipeline went on using a stale plane while looking like it was
+    tracking one, which on a tilted surface shears every letter.
+    """
+    import numpy as np
+
+    from inkwell.fusion import OrientationFilter, estimate_writing_plane
+    from inkwell.protocol import parse_frame
+    from inkwell.segment import StrokeSegmenter
+    from inkwell.timebase import TimebaseEstimator
+
+    pen = SyntheticPen(PenConfig(drop_rate=0.0), seed=3)
+    timebase = TimebaseEstimator()
+    fusion = OrientationFilter()
+    segmenter = StrokeSegmenter()
+
+    linear, contact = [], []
+    for payload, arrival in pen.stream("hello world"):
+        frame = parse_frame(payload)
+        timing = timebase.observe(frame.tick0, frame.count, arrival)
+        times = timing.sample_times(frame.count)
+        for i in range(frame.count):
+            fusion.update(frame.accel[i], frame.gyro[i], timing.period if linear else 0.0)
+            linear.append(fusion.linear_acceleration(frame.accel[i]))
+            segmenter.push(float(frame.tip[i]), float(times[i]), int(frame.tip_status[i]))
+            contact.append(segmenter.contact)
+
+    linear = np.array(linear)
+    contact = np.array(contact)
+
+    # Some of the session is genuinely pen-up, or this test proves nothing.
+    assert 0.2 < contact.mean() < 0.9
+
+    # Mixing pen-up motion in defeats the estimator...
+    assert estimate_writing_plane(linear[-256:]) is None
+
+    # ...and restricting to contact recovers the surface.
+    normal = estimate_writing_plane(linear[contact][-256:])
+    assert normal is not None
+    if normal[2] < 0:
+        normal = -normal
+    assert np.degrees(np.arccos(abs(float(np.dot(normal, [0, 0, 1.0]))))) < 10.0
+
+
+def test_hop_reconstruction_recovers_the_lift():
+    """The out-of-plane axis is the only physics check available on a hop."""
+    import numpy as np
+
+    from inkwell.features import plane_basis, reconstruct_hop
+    from inkwell.fusion import OrientationFilter
+    from inkwell.protocol import parse_frame
+    from inkwell.segment import segment_session
+    from inkwell.timebase import TimebaseEstimator
+
+    pen = SyntheticPen(PenConfig(drop_rate=0.0), seed=3)
+    timebase = TimebaseEstimator()
+    fusion = OrientationFilter()
+    times_l, linear_l, force_l, status_l = [], [], [], []
+
+    for payload, arrival in pen.stream("it is"):
+        frame = parse_frame(payload)
+        timing = timebase.observe(frame.tick0, frame.count, arrival)
+        times = timing.sample_times(frame.count)
+        for i in range(frame.count):
+            fusion.update(frame.accel[i], frame.gyro[i], timing.period if times_l else 0.0)
+            times_l.append(times[i])
+            linear_l.append(fusion.linear_acceleration(frame.accel[i]))
+            force_l.append(frame.tip[i])
+            status_l.append(frame.tip_status[i])
+
+    times_a = np.array(times_l)
+    linear_a = np.array(linear_l)
+    seg = segment_session(np.array(force_l), times_a, np.array(status_l))
+
+    normal = np.array([0.0, 0.0, 1.0])
+    e1, e2 = plane_basis(normal, np.array([1.0, 0.0, 0.0]))
+
+    confirmed = []
+    for a, b in zip(seg.strokes, seg.strokes[1:], strict=False):
+        if b.start - a.end < 4:
+            continue
+        hop = reconstruct_hop(linear_a[a.end : b.start], times_a[a.end : b.start], e1, e2, normal)
+        assert hop.valid, hop.reason
+        if hop.confirmed:
+            confirmed.append(hop)
+
+    # The long between-character hops should confirm, at a believable height.
+    assert confirmed
+    for hop in confirmed:
+        assert 0.0005 < hop.lift < 0.030
+
+
+def test_impossible_hops_are_rejected():
+    """A drift excursion must not silently deform the character."""
+    import numpy as np
+
+    from inkwell.features import plane_basis, reconstruct_hop
+
+    normal = np.array([0.0, 0.0, 1.0])
+    e1, e2 = plane_basis(normal, np.array([1.0, 0.0, 0.0]))
+
+    # A constant acceleration would not do here: the zero-velocity anchoring
+    # removes one exactly. This is a genuine rest-to-rest move, just an
+    # enormous one -- 15 cm of travel between two strokes of one character.
+    duration = 0.3
+    times = np.linspace(0, duration, 60)
+    velocity = 1.0 * np.sin(np.pi * times / duration) ** 2
+    accel = np.zeros((60, 3))
+    accel[:, 0] = np.gradient(velocity, times)
+
+    hop = reconstruct_hop(accel, times, e1, e2, normal)
+    assert not hop.valid
+    assert "travel" in hop.reason
