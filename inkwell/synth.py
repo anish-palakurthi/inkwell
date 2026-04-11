@@ -41,6 +41,12 @@ SPACE_ADVANCE = 0.006
 #: At 200 Hz, 3.5 samples puts the corner near 10 Hz.
 TRAJECTORY_SMOOTH_SAMPLES = 3.5
 
+#: How high the tip arcs while hopping between strokes, as a fraction of the
+#: distance travelled, and the ceiling on it. Writers lift a few millimetres;
+#: nobody raises the pen a hand's width to cross a letter.
+LIFT_FRACTION = 0.35
+MAX_LIFT_M = 0.008
+
 
 @dataclass
 class PenConfig:
@@ -117,8 +123,8 @@ def _traverse(polyline: np.ndarray, duration: float, rate: float) -> np.ndarray:
     profile = 0.5 * (t - duration / (2 * np.pi) * np.sin(2 * np.pi * t / duration))
     s = total * profile / profile[-1]
 
-    out = np.empty((n, 2))
-    for axis in range(2):
+    out = np.empty((n, polyline.shape[1]))
+    for axis in range(polyline.shape[1]):
         out[:, axis] = np.interp(s, cumulative, polyline[:, axis])
     return _smooth(out, TRAJECTORY_SMOOTH_SAMPLES)
 
@@ -141,7 +147,8 @@ class SyntheticPen:
     def _plan(self, text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Build the full tip trajectory for ``text``.
 
-        Returns ``(positions (n,2) metres, tip_force (n,), times (n,))``.
+        Returns ``(positions (n,3) metres, tip_force (n,), times (n,))``, with
+        the first two axes in the writing plane and the third normal to it.
 
         Pen-up spans are real motion, not gaps. An earlier version held position
         during pauses and let the tip jump to the start of the next letter,
@@ -158,7 +165,7 @@ class SyntheticPen:
 
         cursor_x = 0.0
         scale = X_HEIGHT_M  # templates use x-height 1.0
-        current = np.array([0.0, 0.0])
+        current = np.array([0.0, 0.0, 0.0])
 
         def hold(seconds: float) -> None:
             n = max(int(round(seconds * rate)), 1)
@@ -166,7 +173,13 @@ class SyntheticPen:
             force_chunks.append(np.full(n, float(TIP_REST)))
 
         def fly_to(target: np.ndarray, seconds: float) -> None:
-            """Move the lifted tip to ``target`` with a rest-to-rest profile."""
+            """Move the lifted tip to ``target``, arcing off the page and back.
+
+            The arc matters. A tip that slid between strokes at zero height
+            would make the out-of-plane axis carry no information, and the
+            reconstruction uses exactly that axis to decide whether it believes
+            a recovered hop -- the tip has to come back down to the page it left.
+            """
             nonlocal current
             n = max(int(round(seconds * rate)), 2)
             u = np.linspace(0.0, 1.0, n)
@@ -174,8 +187,12 @@ class SyntheticPen:
             # this meets the hold before it or the stroke after it.
             ease = (3 * u**2 - 2 * u**3)[:, None]
             path = current[None, :] * (1 - ease) + target[None, :] * ease
-            # Lift arcs the tip above the page; only the in-plane part is
-            # modelled here, so the arc shows up as a slight overshoot instead.
+
+            distance = float(np.linalg.norm(target[:2] - current[:2]))
+            lift = min(LIFT_FRACTION * distance, MAX_LIFT_M)
+            # Half a sine: on the page at both ends, highest in the middle.
+            path[:, 2] = path[:, 2] + lift * np.sin(np.pi * u)
+
             pos_chunks.append(path)
             force_chunks.append(np.full(n, float(TIP_REST)))
             current = np.array(target, dtype=np.float64)
@@ -200,7 +217,7 @@ class SyntheticPen:
                 continue
 
             for stroke in strokes:
-                placed = stroke * scale + np.array([cursor_x, 0.0])
+                placed = np.column_stack([stroke * scale + np.array([cursor_x, 0.0]), np.zeros(len(stroke))])
 
                 fly = min(max(pending_gap * 0.6, 0.03), pending_gap)
                 fly_to(placed[0], fly)
@@ -240,10 +257,7 @@ class SyntheticPen:
 
         # Writing plane is the world xy plane; y in the template frame is "up
         # the page", which maps onto world +y with the page flat on a desk.
-        accel_2d = np.gradient(np.gradient(positions, times, axis=0), times, axis=0)
-        accel_world = np.zeros((n, 3))
-        accel_world[:, 0] = accel_2d[:, 0]
-        accel_world[:, 1] = accel_2d[:, 1]
+        accel_world = np.gradient(np.gradient(positions, times, axis=0), times, axis=0)
         accel_world /= 9.80665  # to g
         accel_world[:, 2] += 1.0  # gravity as an accelerometer sees it
 

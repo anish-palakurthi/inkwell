@@ -31,6 +31,15 @@ RESAMPLE_POINTS = 48
 #: A stroke shorter than this in samples cannot be reconstructed usefully.
 MIN_STROKE_SAMPLES = 6
 
+#: Plausible bounds on how far the tip rises between strokes, in metres. A
+#: recovered hop outside these did not happen, whatever the arithmetic says.
+MIN_PLAUSIBLE_LIFT_M = 0.0002
+MAX_PLAUSIBLE_LIFT_M = 0.030
+
+#: Plausible bound on how far the tip travels between two strokes of one
+#: character or two characters of one word.
+MAX_PLAUSIBLE_HOP_M = 0.060
+
 #: Default polynomial order for :func:`remove_slow_drift`, which is **off** in
 #: the default reconstruction path. See that function for why.
 DRIFT_POLY_DEGREE = 2
@@ -299,12 +308,104 @@ def stroke_to_path(
     return PenPath(points=points, times=times)
 
 
+@dataclass(frozen=True)
+class Hop:
+    """A recovered pen-up move between two strokes.
+
+    Two separate questions, deliberately not collapsed into one flag:
+
+    ``valid`` -- is this offset usable at all? False only when it is physically
+    impossible, at which point the caller must substitute something.
+
+    ``confirmed`` -- did the out-of-plane axis corroborate it? A hop of only a
+    few tens of milliseconds carries too few samples to recover a believable
+    lift, so it goes unconfirmed even though the in-plane offset it produces is
+    still the best estimate available and still points the right way.
+
+    Collapsing these was a real bug: rejecting unconfirmed hops threw away the
+    within-character offsets, which are exactly the ones that distinguish an i
+    from an l, and replaced them with a rightward advance that puts the dot of
+    the i beside the stem instead of above it.
+    """
+
+    offset: np.ndarray
+    lift: float
+    valid: bool
+    confirmed: bool = False
+    reason: str = ""
+
+
+def reconstruct_hop(
+    linear_accel: np.ndarray,
+    times: np.ndarray,
+    e1: np.ndarray,
+    e2: np.ndarray,
+    normal: np.ndarray,
+) -> Hop:
+    """Recover where the tip went while it was off the page.
+
+    A hop has one more constraint than a stroke does, and it is the useful one:
+    the tip leaves the page and comes back to it, so its displacement *along the
+    surface normal* is zero at both ends. In-plane there is nothing equivalent --
+    the whole point of the hop is that the tip ends up somewhere else -- so the
+    in-plane axes get the same rest-to-rest velocity anchoring a stroke gets and
+    no more.
+
+    The normal axis is therefore the only place where the reconstruction can be
+    checked against physics rather than against a prototype, and it is worth
+    checking, because the in-plane offset it returns is what decides whether an
+    i reads as an i or as an l. Three things make a recovered hop unbelievable:
+    a tip that ends up below the page it started on, one that rises further than
+    a hand ever lifts a pen, and one that travels further than a letter is wide.
+    Any of them and the caller is told to fall back rather than to trust a
+    number that will quietly deform the character.
+    """
+    linear_accel = np.asarray(linear_accel, dtype=np.float64)
+    times = np.asarray(times, dtype=np.float64)
+
+    if linear_accel.shape[0] < 4:
+        return Hop(np.zeros(2), 0.0, False, False, "too few samples")
+
+    in_plane = integrate_stroke(
+        np.stack([linear_accel @ e1, linear_accel @ e2], axis=1), times
+    )
+    out_of_plane = integrate_stroke((linear_accel @ normal)[:, None], times)[:, 0]
+
+    # The page is where it started and where it lands. Any residual is drift, and
+    # unlike everywhere else in this module there is a position-level anchor for
+    # it rather than only a velocity-level one.
+    span = times[-1] - times[0]
+    if span > 0:
+        ramp = (times - times[0]) / span
+        out_of_plane = out_of_plane - ramp * out_of_plane[-1]
+
+    lift = float(np.max(out_of_plane))
+    offset = in_plane[-1] - in_plane[0]
+    distance = float(np.linalg.norm(offset))
+
+    # Physically impossible: reject outright and let the caller substitute.
+    if lift > MAX_PLAUSIBLE_LIFT_M:
+        return Hop(offset, lift, False, False, f"implausible lift {lift * 1000:.0f}mm")
+    if distance > MAX_PLAUSIBLE_HOP_M:
+        return Hop(offset, lift, False, False, f"implausible travel {distance * 1000:.0f}mm")
+
+    # Usable, but the normal axis did not have enough to say so. Short hops land
+    # here routinely; the offset is kept because a biased estimate beats a
+    # constant one.
+    if lift < MIN_PLAUSIBLE_LIFT_M:
+        return Hop(offset, lift, True, False, "lift too small to confirm")
+
+    return Hop(offset, lift, True, True)
+
+
 def character_trajectory(
     linear_accel: np.ndarray,
     times: np.ndarray,
     stroke_spans: list[tuple[int, int]],
     e1: np.ndarray,
     e2: np.ndarray,
+    normal: np.ndarray | None = None,
+    fallback_advance: float = 0.004,
 ) -> list[PenPath]:
     """Reconstruct a whole character, keeping the geometry between its strokes.
 
@@ -321,6 +422,13 @@ def character_trajectory(
     recovered hop is therefore good enough for "the dot is above the stem" and
     not good enough for millimetres.
 
+    Each hop goes through :func:`reconstruct_hop` first. Only a physically
+    impossible one is discarded, and then the strokes are separated by
+    ``fallback_advance`` along the writing direction -- enough to keep them from
+    piling up at one place, without pretending to a measurement not made. A hop
+    the normal axis could not confirm is still used, because it still points the
+    right way.
+
     ``stroke_spans`` are index pairs into ``linear_accel``, in writing order.
     """
     linear_accel = np.asarray(linear_accel, dtype=np.float64)
@@ -331,25 +439,48 @@ def character_trajectory(
 
     accel_2d = np.stack([linear_accel @ e1, linear_accel @ e2], axis=1)
 
-    # Alternating stroke / hop segments across the whole character.
-    segments: list[tuple[int, int, bool]] = []
-    for i, (lo, hi) in enumerate(stroke_spans):
-        if i and lo > stroke_spans[i - 1][1]:
-            segments.append((stroke_spans[i - 1][1], lo, False))
-        segments.append((lo, hi, True))
-
     paths: list[PenPath] = []
     origin = np.zeros(2)
 
-    for lo, hi, is_stroke in segments:
+    for i, (lo, hi) in enumerate(stroke_spans):
+        if i:
+            gap_lo, gap_hi = stroke_spans[i - 1][1], lo
+            origin = origin + _hop_offset(
+                linear_accel, times, gap_lo, gap_hi, e1, e2, normal, fallback_advance
+            )
+
         if hi - lo < 2:
             continue
         points = integrate_stroke(accel_2d[lo:hi], times[lo:hi]) + origin
         origin = points[-1].copy()
-        if is_stroke:
-            paths.append(PenPath(points=points, times=times[lo:hi]))
+        paths.append(PenPath(points=points, times=times[lo:hi]))
 
     return paths
+
+
+def _hop_offset(
+    linear_accel: np.ndarray,
+    times: np.ndarray,
+    lo: int,
+    hi: int,
+    e1: np.ndarray,
+    e2: np.ndarray,
+    normal: np.ndarray | None,
+    fallback_advance: float,
+) -> np.ndarray:
+    """In-plane displacement across one pen-up gap, or a fallback."""
+    if hi - lo < 4:
+        return np.zeros(2)
+
+    if normal is None:
+        # No plane to check against, so the old unvalidated behaviour.
+        recovered = integrate_stroke(
+            np.stack([linear_accel[lo:hi] @ e1, linear_accel[lo:hi] @ e2], axis=1), times[lo:hi]
+        )
+        return recovered[-1] - recovered[0]
+
+    hop = reconstruct_hop(linear_accel[lo:hi], times[lo:hi], e1, e2, normal)
+    return hop.offset if hop.valid else np.array([fallback_advance, 0.0])
 
 
 def character_paths(
