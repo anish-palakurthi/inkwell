@@ -16,6 +16,7 @@ import argparse
 import sys
 import time
 
+from .enroll import ENROLMENT_PHRASE, enroll
 from .inject import open_injector
 from .pipeline import Pipeline, run_session
 from .session import SessionWriter, read_session
@@ -67,6 +68,27 @@ def cmd_replay(args) -> int:
     print(pipeline.text.strip())
     if args.stats:
         print(f"  {pipeline.stats}", file=sys.stderr)
+    return 0
+
+
+def cmd_enroll(args) -> int:
+    """Build a writer profile from a session of known text."""
+    phrase = args.phrase or ENROLMENT_PHRASE
+
+    if args.session:
+        _, records = read_session(args.session)
+        frames = ((r.payload, r.arrival) for r in records)
+    else:
+        pen = SyntheticPen(PenConfig(drop_rate=0.0), seed=args.seed)
+        frames = pen.stream(phrase)
+        print("no session given; enrolling against the simulator", file=sys.stderr)
+
+    profile = enroll(frames, phrase)
+    profile.save(args.out)
+
+    covered = sorted(profile.labels)
+    print(f"wrote {len(profile)} prototypes over {len(covered)} labels to {args.out}", file=sys.stderr)
+    print(args.out)
     return 0
 
 
@@ -140,6 +162,15 @@ def main(argv: list[str] | None = None) -> int:
     rep = sub.add_parser("replay", parents=[common], help="decode a recorded session")
     rep.add_argument("path")
     rep.set_defaults(func=cmd_replay)
+
+    enr = sub.add_parser(
+        "enroll", parents=[common], help="build a writer profile from known text"
+    )
+    enr.add_argument("--out", required=True, help="where to write the profile")
+    enr.add_argument("--session", help="a recorded session of the phrase being written")
+    enr.add_argument("--phrase", help=f"text that was written (default: {ENROLMENT_PHRASE!r})")
+    enr.add_argument("--seed", type=int, default=0, help="simulator seed when no session is given")
+    enr.set_defaults(func=cmd_enroll)
 
     live = sub.add_parser("live", parents=[common], help="connect to a pen and type")
     live.add_argument("--address", help="BLE address; discovered if omitted")
