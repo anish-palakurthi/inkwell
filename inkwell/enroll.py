@@ -143,12 +143,16 @@ def align_characters(
     while (i, j) in back:
         pi, pj, move = back[(i, j)]
         label = labels[pj]
+        # The incremental cost of this step, not the running total. Storing the
+        # cumulative figure made every later character look worse than the one
+        # before it and flagged the whole alphabet as poorly enrolled.
+        step = float(cost[i][j] - cost[pi][pj])
         if move == "take":
             group = observed[pi]
-            out.append(Alignment(label, group.features, group.n_strokes, float(cost[i][j])))
+            out.append(Alignment(label, group.features, group.n_strokes, step))
         elif move == "merge":
             group = _merge(observed[pi], observed[pi + 1])
-            out.append(Alignment(label, group.features, group.n_strokes, float(cost[i][j])))
+            out.append(Alignment(label, group.features, group.n_strokes, step))
         i, j = pi, pj
 
     out.reverse()
@@ -300,7 +304,154 @@ ENROLMENT_PHRASE = "the quick brown fox jumps over a lazy dog"
 
 def enroll(frames, expected: str, base: TemplateSet | None = None) -> TemplateSet:
     """End to end: frames plus the phrase that was written, out comes a profile."""
+    return enroll_with_report(frames, expected, base)[0]
+
+
+def enroll_with_report(
+    frames, expected: str, base: TemplateSet | None = None
+) -> tuple[TemplateSet, EnrolmentReport]:
+    """As :func:`enroll`, and also say how well each letter came out."""
     base = base if base is not None else TemplateSet.builtin()
     observed = observe_session(frames)
     alignments = align_characters(observed, expected, base)
-    return build_profile(alignments, base)
+    profile = build_profile(alignments, base)
+    return profile, report_coverage(alignments, profile)
+
+
+@dataclass
+class LabelCoverage:
+    """How well one letter came out of an enrolment."""
+
+    label: str
+    samples: int
+    prototypes: int
+    mean_cost: float
+
+    @property
+    def weak(self) -> bool:
+        """Whether this letter is worth asking the writer to repeat.
+
+        Either the phrase barely covered it, or what it did produce sat far
+        from any prototype -- which usually means the alignment put the wrong
+        label on it and the resulting prototype is actively harmful.
+        """
+        return self.samples == 0 or self.mean_cost > WEAK_COVERAGE_COST
+
+
+@dataclass
+class EnrolmentReport:
+    """What an enrolment actually achieved, per letter."""
+
+    coverage: list[LabelCoverage]
+
+    @property
+    def weak_labels(self) -> list[str]:
+        return [c.label for c in self.coverage if c.weak]
+
+    @property
+    def covered(self) -> int:
+        return sum(1 for c in self.coverage if c.samples)
+
+    def summary(self) -> str:
+        weak = self.weak_labels
+        line = f"{self.covered}/26 letters enrolled"
+        if weak:
+            line += f"; weak or missing: {' '.join(weak)}"
+        return line
+
+
+#: Mean alignment cost above which a letter's enrolment is not trusted.
+WEAK_COVERAGE_COST = 0.55
+
+#: Ceiling on prototypes per label once adaptation starts adding them. Without
+#: it a long session grows the template set until matching is the bottleneck.
+MAX_ADAPTIVE_PROTOTYPES = 6
+
+#: A decoded character is only learned from when its cost is below this *and*
+#: its word was in the lexicon. Both conditions matter -- see AdaptiveProfile.
+ADAPT_COST_CEILING = 0.30
+
+
+def report_coverage(alignments: list[Alignment], profile: TemplateSet) -> EnrolmentReport:
+    """Per-letter account of an enrolment, for showing the writer."""
+    import string
+
+    by_label: dict[str, list[Alignment]] = {}
+    for item in alignments:
+        by_label.setdefault(item.label, []).append(item)
+
+    coverage = []
+    for label in string.ascii_lowercase:
+        samples = by_label.get(label, [])
+        mean_cost = float(np.mean([s.cost for s in samples])) if samples else math.inf
+        coverage.append(
+            LabelCoverage(
+                label=label,
+                samples=len(samples),
+                prototypes=sum(1 for t in profile.templates if t.label == label),
+                mean_cost=mean_cost,
+            )
+        )
+
+    return EnrolmentReport(coverage=coverage)
+
+
+class AdaptiveProfile:
+    """Keeps learning from confidently-decoded characters as the user writes.
+
+    The hazard here is obvious once stated and easy to build anyway: a system
+    that trains on its own output will happily reinforce its own mistakes, and
+    the failure is silent -- accuracy drifts down over a session while every
+    individual decision looks locally reasonable.
+
+    Two gates, and both are needed. A low matching cost alone is not enough,
+    because a confidently-wrong match is exactly what a bad prototype produces;
+    that is the loop feeding itself. Lexicon confirmation alone is not enough
+    either, because a word can be right while one of its letters was carried by
+    the other four. Requiring both means a character is only learned from when
+    the shape matched well *and* independent evidence agreed on the word around
+    it.
+
+    Even then this only ever adds allographs, never replaces the enrolled ones,
+    and stops at a cap.
+    """
+
+    def __init__(
+        self,
+        templates: TemplateSet,
+        cost_ceiling: float = ADAPT_COST_CEILING,
+        max_prototypes: int = MAX_ADAPTIVE_PROTOTYPES,
+    ) -> None:
+        self.templates = templates
+        self.cost_ceiling = cost_ceiling
+        self.max_prototypes = max_prototypes
+        self.accepted = 0
+        self.rejected = 0
+
+    def offer(
+        self,
+        label: str,
+        features: np.ndarray,
+        n_strokes: int,
+        cost: float,
+        word_in_lexicon: bool,
+    ) -> bool:
+        """Consider one decoded character. Returns whether it was learned from."""
+        if not word_in_lexicon or cost > self.cost_ceiling:
+            self.rejected += 1
+            return False
+
+        existing = sum(1 for t in self.templates.templates if t.label == label)
+        if existing >= self.max_prototypes:
+            self.rejected += 1
+            return False
+
+        # Near-duplicates add matching cost and no coverage.
+        for template in self.templates.templates:
+            if template.label == label and dtw_distance(features, template.features) < ALLOGRAPH_RADIUS:
+                self.rejected += 1
+                return False
+
+        self.templates.enrol(label, features, n_strokes)
+        self.accepted += 1
+        return True

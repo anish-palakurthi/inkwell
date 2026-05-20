@@ -146,3 +146,92 @@ def test_profile_round_trips_through_disk(tmp_path, profile):
     assert len(loaded) == len(profile)
     assert loaded.labels == profile.labels
     np.testing.assert_allclose(loaded.templates[0].features, profile.templates[0].features)
+
+
+def test_alignment_cost_is_per_character_not_cumulative(writer):
+    """Regression: the walk-back stored the running DP total.
+
+    Every later character then looked worse than the one before it purely
+    because it came later, the coverage report flagged the whole alphabet as
+    weak, and the adaptive gate would have rejected everything.
+    """
+    observed = observe_session(SyntheticPen(writer, seed=21).stream(ENROLMENT_PHRASE))
+    aligned = align_characters(observed, ENROLMENT_PHRASE, TemplateSet.builtin())
+
+    costs = [a.cost for a in aligned]
+    assert all(c >= 0 for c in costs)
+    # A cumulative total would be monotonically nondecreasing across 33 letters.
+    assert not all(b >= a for a, b in zip(costs, costs[1:], strict=False))
+    assert max(costs) < 3.0
+
+
+def test_coverage_report_identifies_letters(writer):
+    from inkwell.enroll import enroll_with_report
+
+    profile, report = enroll_with_report(
+        SyntheticPen(writer, seed=21).stream(ENROLMENT_PHRASE), ENROLMENT_PHRASE
+    )
+
+    assert report.covered == 26
+    assert len(report.coverage) == 26
+    # Some letters come out better than others, or the report says nothing.
+    costs = [c.mean_cost for c in report.coverage if c.samples]
+    assert max(costs) > min(costs)
+    assert "letters enrolled" in report.summary()
+
+
+def test_coverage_report_flags_uncovered_letters():
+    from inkwell.enroll import report_coverage
+
+    profile = TemplateSet.builtin()
+    aligned = [Alignment("a", np.zeros((10, 4)), 1, 0.1)]
+    report = report_coverage(aligned, profile)
+
+    assert report.covered == 1
+    assert "b" in report.weak_labels
+    assert "a" not in report.weak_labels
+
+
+def test_adaptive_profile_requires_both_gates():
+    """Learning from your own output reinforces your own errors."""
+    from inkwell.enroll import AdaptiveProfile
+
+    templates = TemplateSet.builtin()
+    adaptive = AdaptiveProfile(templates)
+    features = np.random.default_rng(0).normal(size=(48, 4)) * 3
+
+    # Confident but the word was not a real word.
+    assert not adaptive.offer("a", features, 1, cost=0.05, word_in_lexicon=False)
+    # Real word but the shape did not match well.
+    assert not adaptive.offer("a", features, 1, cost=0.9, word_in_lexicon=True)
+    # Both.
+    assert adaptive.offer("a", features, 1, cost=0.05, word_in_lexicon=True)
+    assert adaptive.accepted == 1
+    assert adaptive.rejected == 2
+
+
+def test_adaptive_profile_rejects_near_duplicates():
+    from inkwell.enroll import AdaptiveProfile
+
+    templates = TemplateSet.builtin()
+    adaptive = AdaptiveProfile(templates)
+    existing = next(t for t in templates.templates if t.label == "o")
+
+    assert not adaptive.offer(
+        "o", existing.features.copy(), existing.n_strokes, cost=0.01, word_in_lexicon=True
+    )
+
+
+def test_adaptive_profile_respects_the_cap():
+    from inkwell.enroll import AdaptiveProfile
+
+    rng = np.random.default_rng(3)
+    templates = TemplateSet()
+    adaptive = AdaptiveProfile(templates, max_prototypes=3)
+
+    accepted = sum(
+        adaptive.offer("a", rng.normal(size=(48, 4)) * 5, 1, cost=0.01, word_in_lexicon=True)
+        for _ in range(10)
+    )
+    assert accepted <= 3
+    assert sum(1 for t in templates.templates if t.label == "a") <= 3
