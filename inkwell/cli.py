@@ -16,7 +16,7 @@ import argparse
 import sys
 import time
 
-from .enroll import ENROLMENT_PHRASE, enroll
+from .enroll import ENROLMENT_PHRASE, enroll_with_report
 from .inject import open_injector
 from .pipeline import Pipeline, run_session
 from .session import SessionWriter, read_session
@@ -83,11 +83,16 @@ def cmd_enroll(args) -> int:
         frames = pen.stream(phrase)
         print("no session given; enrolling against the simulator", file=sys.stderr)
 
-    profile = enroll(frames, phrase)
+    profile, report = enroll_with_report(frames, phrase)
     profile.save(args.out)
 
-    covered = sorted(profile.labels)
-    print(f"wrote {len(profile)} prototypes over {len(covered)} labels to {args.out}", file=sys.stderr)
+    print(f"wrote {len(profile)} prototypes to {args.out}", file=sys.stderr)
+    print(f"  {report.summary()}", file=sys.stderr)
+    if report.weak_labels:
+        print(
+            "  rewrite the phrase to improve these, or write words containing them",
+            file=sys.stderr,
+        )
     print(args.out)
     return 0
 
