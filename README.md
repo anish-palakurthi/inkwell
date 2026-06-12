@@ -25,13 +25,16 @@ BLE frames
    ▼
    │  segment.py       tip force → strokes, characters, words
    ▼
-   │  features.py      per-stroke reconstruction, anchored at rest
+   │  features.py      per-stroke reconstruction, anchored at rest;
+   │                   pen-up hops recovered against the return-to-page constraint
    ▼
    │  decode.py        shape → letter (DTW), letters → word (lexicon beam)
    ▼
    │  revise.py        streaming revisions → backspace/insert keystrokes
    ▼
    inject/            type into the focused application
+
+enroll.py            builds a writer's own prototypes from a known phrase
 ```
 
 Two design decisions are worth calling out because they shape everything else:
@@ -45,6 +48,11 @@ Two design decisions are worth calling out because they shape everything else:
   which way along the page the text runs; the decoder recovers it by
   reconstructing under several directions and keeping the one that matches a
   prototype best, then tracks it. See [`pipeline.py`](inkwell/pipeline.py).
+
+- **A pen-up hop has one more constraint than a stroke.** The tip leaves the
+  page and lands back on it, so its displacement along the surface normal is
+  zero at both ends — the only place a recovered hop can be checked against
+  physics rather than against a prototype. See [`features.py`](inkwell/features.py).
 
 ## Recorded sessions
 
@@ -61,14 +69,30 @@ inkwell --inject auto live --record session.jsonl               # a real pen
 
 ## Recognition quality
 
-The shipped alphabet is a set of geometric letter prototypes, not samples of
-anyone's handwriting, so out-of-the-box accuracy is modest and is meant to be
-replaced by per-user enrolment ([`templates.py`](inkwell/templates.py) has
-`enrol`). The reconstruction itself is good — a single stroke comes back to a
-few percent of its size — and the ceiling on the whole system is the DTW matcher,
-which a trained sequence model would beat given data to fit one. This is a
-deliberate scope choice: DTW needs no training data and enrolling a user is just
-storing their strokes.
+The shipped alphabet is geometric letter prototypes, not samples of anyone's
+handwriting, and it is the ceiling on out-of-the-box accuracy. Enrolment is the
+fix and it is worth doing: the writer produces a known phrase once and their own
+strokes become the prototypes.
+
+Measured on a simulated hand, scored on a held-out session with a different
+noise seed than the profile trained on:
+
+| alphabet   | isolated letters | in-word characters |
+|------------|-----------------:|-------------------:|
+| geometric  |            10/26 |                67% |
+| enrolled   |            23/26 |                88% |
+
+```
+inkwell enroll --session phrase.jsonl --out writer.json
+inkwell --templates writer.json live
+```
+
+The report tells you which letters came out badly and are worth rewriting.
+
+The reconstruction itself is good — a single stroke comes back to a few percent
+of its size. The remaining ceiling is the DTW matcher, which a trained sequence
+model would beat given data to fit one. DTW is a deliberate scope choice: it
+needs no training data, and enrolling a writer is just storing their strokes.
 
 ## Install
 
@@ -94,7 +118,19 @@ protocol frames as the real device.
 
 ## Status
 
-Working end to end against the simulator and against captured sessions. The open
-problems are honest ones: recovering the true offset between a character's
-strokes through the air (currently approximated), replacing DTW with a trained
-model, and per-writer enrolment as a first-class flow rather than an API call.
+Working end to end against the simulator and against captured sessions, with CI
+on Python 3.10 through 3.12.
+
+Open problems, in rough order of how much they would buy:
+
+- **Replace DTW with a trained sequence model.** This is the accuracy ceiling.
+  It needs captured data from real writers, which is also what would make the
+  numbers above mean something about hands rather than about a simulator.
+- **Short pen-up hops are not recoverable.** A 45 ms hop carries about nine
+  samples, which is not enough to reconstruct; the offset is used anyway because
+  a biased estimate beats a constant, but it is not confirmed against the
+  out-of-plane axis the way a longer hop is.
+- **Segmentation is gap-only.** A writer who joins letters produces one group
+  where the text has two. The aligner handles this during enrolment; the decoder
+  does not yet re-split during normal decoding.
+- **Wayland has no injection path.** Not solvable from here.
