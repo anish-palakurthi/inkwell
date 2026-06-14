@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 — 2026-06-14
+
+Writer enrolment from a known phrase, a quality report on the resulting
+prototypes, and adaptation from confident live decodes. Design notes record
+what was measured rather than assumed.
+
 ## 0.3.0 — 2026-03-23
 
 CI on Python 3.10–3.12, ruff, coverage, and a dependency audit. Lint findings
