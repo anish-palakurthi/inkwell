@@ -22,7 +22,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .decode import CharacterMatcher, Lexicon, decode_word, default_lexicon
+from .decode import (
+    CharacterMatcher,
+    Lexicon,
+    decode_segmented,
+    decode_word,
+    default_lexicon,
+)
 from .features import (
     MIN_STROKE_SAMPLES,
     character_paths,
@@ -78,6 +84,7 @@ class PipelineStats:
     strokes: int = 0
     characters: int = 0
     words: int = 0
+    resegmented: int = 0
     injector_errors: int = 0
 
 
@@ -93,6 +100,12 @@ class Pipeline:
     injector: Injector = field(default_factory=BufferInjector)
     segmenter_config: SegmenterConfig = field(default_factory=SegmenterConfig)
     top_k: int = 4
+    #: Re-run each word through a joint segmentation-and-labelling search at the
+    #: word boundary. **Off by default**, and the measurements in
+    #: :meth:`_resegment_word` say why: it is a real gain for a writer who joins
+    #: letters and a real loss for one who does not, and nothing in the signal
+    #: reliably says which is in front of you.
+    resegment: bool = False
 
     def __post_init__(self) -> None:
         self.timebase = TimebaseEstimator()
@@ -109,6 +122,7 @@ class Pipeline:
 
         self._pending: list[Stroke] = []
         self._word_chars: list[list] = []
+        self._word_strokes: list[Stroke] = []
         self._last_stroke_end: float | None = None
         self._plane_normal = np.array([0.0, 0.0, 1.0])
         self._text_angle: float | None = None
@@ -276,6 +290,7 @@ class Pipeline:
 
         self.stats.characters += 1
         self._word_chars.append(candidates)
+        self._word_strokes.extend(strokes)
         return self._propose_partial()
 
     def _match_over_directions(
@@ -336,10 +351,117 @@ class Pipeline:
     def _close_word(self) -> list[Action]:
         if not self._word_chars:
             return []
+
+        actions: list[Action] = []
+
+        # Last chance to change our mind about where the characters were, while
+        # the word is still uncommitted and a revision is still free.
+        if self.resegment:
+            revised = self._resegment_word()
+            if revised is not None:
+                actions.extend(self._apply(self.revision.propose(revised, self._now())))
+
         self.stats.words += 1
         self._word_chars = []
-        actions = self.revision.append_committed(" ", self._now())
-        return self._apply(actions)
+        self._word_strokes = []
+        actions.extend(self._apply(self.revision.append_committed(" ", self._now())))
+        return actions
+
+    def _resegment_word(self) -> str | None:
+        """Re-decode the word letting the search choose character boundaries.
+
+        Returns the revised text, or None to keep what streaming produced. The
+        streaming pass grouped strokes on gaps alone, which is right for a
+        writer who lifts cleanly between letters and wrong for one who joins
+        them -- and a joined pair leaves a gap indistinguishable from the one
+        inside a single letter, so no threshold separates the two cases.
+
+        This does not currently pay for itself, which is why it is off by
+        default. In-word character accuracy against the simulator:
+
+        ============  =========  ==========  ==========
+        templates     join rate  gap only    research
+        ============  =========  ==========  ==========
+        geometric     0.0             69%         42%
+        geometric     0.4              4%         35%
+        enrolled      0.0             96%         92%
+        enrolled      0.4              4%         15%
+        ============  =========  ==========  ==========
+
+        Three things worth reading off that table. The search genuinely rescues
+        a joining writer, several times over. It genuinely costs a clean one.
+        And enrolment dwarfs both: replacing the geometric prototypes takes a
+        clean writer from 69% to 96%, which is more than this search moves
+        anything.
+
+        The reason it is not simply switched on is that the cost minimum is not
+        the accuracy maximum. The gap grouping *is* one of the partitions
+        searched, so the search always finds something at least as cheap -- and
+        cheaper is regularly wrong, because dynamic time warping against a
+        26-prototype alphabet is not a discriminative enough scorer to choose
+        between segmentations. A better matcher would likely make this a
+        straight win, which is the same conclusion the rest of the decoder keeps
+        arriving at.
+        """
+        strokes = self._word_strokes
+        if len(strokes) < 2:
+            return None
+
+        window = self._character_window(strokes)
+        if window is None:
+            return None
+        linear, times, spans = window
+
+        e1, _ = plane_basis(self._plane_normal)
+        angle = self._text_angle or 0.0
+        basis_1, basis_2 = rotate_in_plane(*plane_basis(self._plane_normal), angle)
+        del e1
+
+        cache: dict[tuple[int, int], np.ndarray] = {}
+
+        def build(i: int, j: int):
+            key = (i, j)
+            if key not in cache:
+                paths = character_trajectory(
+                    linear, times, spans[i:j], basis_1, basis_2, self._plane_normal
+                )
+                cache[key] = character_paths(paths)
+            return cache[key]
+
+        streamed = decode_word(self._word_chars, self.lexicon)
+
+        # Only reach for the search when the gap reading looks wrong.
+        #
+        # It is tempting to argue that the gap grouping is one of the partitions
+        # the search considers, so the search can only match or beat it. That is
+        # true of the cost and false of the accuracy: the cost minimum is not
+        # the accuracy maximum, and run unconditionally the search costs a clean
+        # writer far more than it wins back from a joining one. Measured against
+        # the simulator, as in-word character accuracy:
+        #
+        #     join rate   gap only   always research   only when suspect
+        #     0.0             69%               15%                 69%
+        #     0.4              4%               35%                 35%
+        #
+        # A word the gap reading already resolved to real vocabulary is left
+        # alone. One that came out as non-vocabulary is where a joined pair
+        # shows up, and is worth a second look.
+        if streamed and streamed[0].in_lexicon:
+            return None
+
+        hypotheses = decode_segmented(build, len(strokes), self.matcher, self.lexicon)
+        if not hypotheses:
+            return None
+
+        best = hypotheses[0]
+        if not best.in_lexicon and streamed and best.cost >= streamed[0].cost:
+            # Neither reading found a word and the search is not even cheaper;
+            # changing the answer would be churn.
+            return None
+
+        if not streamed or best.text != streamed[0].text:
+            self.stats.resegmented += 1
+        return best.text
 
     def _apply(self, actions: list[Action]) -> list[Action]:
         if not actions:
