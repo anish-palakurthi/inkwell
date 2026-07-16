@@ -77,6 +77,11 @@ class PenConfig:
     intra_char_pause_s: float = 0.05
     inter_char_pause_s: float = 0.40
     inter_word_pause_s: float = 0.75
+    #: Chance that a writer runs one letter into the next without lifting long
+    #: enough to read as a break. Nobody prints with metronomic gaps, and this
+    #: is the case gap-based segmentation cannot see: the pause between two
+    #: joined letters is indistinguishable from a pause inside one letter.
+    join_probability: float = 0.0
 
 
 def _smooth(values: np.ndarray, sigma_samples: float) -> np.ndarray:
@@ -235,7 +240,11 @@ class SyntheticPen:
                 pending_gap = cfg.intra_char_pause_s
 
             cursor_x += LETTER_ADVANCE
-            pending_gap = cfg.inter_char_pause_s
+            # A joined letter gets the short within-character gap instead of the
+            # long between-character one, which is exactly what makes it
+            # invisible to a segmenter working on gaps alone.
+            joined = self.rng.random() < cfg.join_probability
+            pending_gap = cfg.intra_char_pause_s if joined else cfg.inter_char_pause_s
 
         hold(0.4)
 
