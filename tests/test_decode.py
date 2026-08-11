@@ -147,3 +147,68 @@ def test_beam_width_is_respected():
     rows = [[("a", 0.1), ("b", 0.2), ("c", 0.3), ("d", 0.4)] for _ in range(6)]
     results = decode_word(_candidates(*rows), lex, beam_width=5)
     assert len(results) <= 5
+
+
+def _feature_builder(labels, templates):
+    """build_features over a synthetic stroke sequence of known characters."""
+    blocks = []
+    for label in labels:
+        template = next(t for t in templates.templates if t.label == label)
+        blocks.append((template.features, template.n_strokes))
+
+    # Lay the characters out as a flat stroke sequence.
+    spans = []
+    at = 0
+    for _, n in blocks:
+        spans.append((at, at + n))
+        at += n
+    total = at
+
+    def build(i, j):
+        chosen = [b for b, (lo, hi) in zip(blocks, spans, strict=True) if lo >= i and hi <= j]
+        if not chosen:
+            return np.zeros((0, 4))
+        return np.vstack([f for f, _ in chosen])
+
+    return build, total
+
+
+def test_segmented_decode_recovers_a_word():
+    from inkwell.decode import decode_segmented
+
+    templates = TemplateSet.builtin()
+    matcher = CharacterMatcher(templates)
+    build, total = _feature_builder("cat", templates)
+
+    results = decode_segmented(build, total, matcher, Lexicon(["cat"]))
+
+    assert results
+    assert results[0].text == "cat"
+    assert results[0].in_lexicon
+
+
+def test_segmented_decode_of_nothing_is_empty():
+    from inkwell.decode import decode_segmented
+
+    matcher = CharacterMatcher(TemplateSet.builtin())
+    assert decode_segmented(lambda i, j: np.zeros((0, 4)), 0, matcher) == []
+
+
+def test_segmented_decode_charges_per_stroke_not_per_character():
+    """Otherwise the search collapses every word to the coarsest split.
+
+    A flat per-character cost means a segmentation pays one term per character,
+    so emitting fewer characters is cheaper regardless of fit, and the search
+    walks straight to the merge that swallows the most strokes.
+    """
+    from inkwell.decode import decode_segmented
+
+    templates = TemplateSet.builtin()
+    matcher = CharacterMatcher(templates)
+    build, total = _feature_builder("lll", templates)
+
+    results = decode_segmented(build, total, matcher, Lexicon([]))
+
+    assert results
+    # Three one-stroke l's must not be read as one character.
+    assert len(results[0].text) > 1

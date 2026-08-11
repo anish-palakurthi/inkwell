@@ -79,8 +79,8 @@ noise seed than the profile trained on:
 
 | alphabet   | isolated letters | in-word characters |
 |------------|-----------------:|-------------------:|
-| geometric  |            10/26 |                67% |
-| enrolled   |            23/26 |                88% |
+| geometric  |            10/26 |                69% |
+| enrolled   |            23/26 |                96% |
 
 ```
 inkwell enroll --session phrase.jsonl --out writer.json
@@ -130,7 +130,12 @@ Open problems, in rough order of how much they would buy:
   samples, which is not enough to reconstruct; the offset is used anyway because
   a biased estimate beats a constant, but it is not confirmed against the
   out-of-plane axis the way a longer hop is.
-- **Segmentation is gap-only.** A writer who joins letters produces one group
-  where the text has two. The aligner handles this during enrolment; the decoder
-  does not yet re-split during normal decoding.
+- **Writers who join letters are badly served.** Segmentation splits on
+  inter-stroke gaps, and the pause between two joined letters is
+  indistinguishable from one inside a single letter. A joint
+  segmentation-and-labelling search exists (`Pipeline(resegment=True)`) and is
+  off by default: it rescues a joining writer several times over and costs a
+  clean one about as much, because DTW against 26 prototypes is not
+  discriminative enough to choose between segmentations. A better matcher would
+  likely make it a straight win — see the table in `pipeline._resegment_word`.
 - **Wayland has no injection path.** Not solvable from here.

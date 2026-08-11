@@ -252,3 +252,102 @@ def default_lexicon() -> Lexicon:
         # Crude Zipf-ish prior; enough to break ties between equal-cost matches.
         lex.add(word, logprior=0.35 * math.log((total - rank) / total + 1e-6))
     return lex
+
+
+#: Most strokes one character may claim during segmentation search. Three covers
+#: k and m; four leaves room for a writer who breaks a letter mid-stroke.
+MAX_STROKES_PER_CHAR = 4
+
+
+def decode_segmented(
+    build_features,
+    n_strokes: int,
+    matcher: CharacterMatcher,
+    lexicon: Lexicon | None = None,
+    max_strokes_per_char: int = MAX_STROKES_PER_CHAR,
+    beam_width: int = 10,
+    oov_penalty: float = OOV_PENALTY,
+) -> list[WordHypothesis]:
+    """Decode a word without trusting the character boundaries.
+
+    :func:`decode_word` takes the segmentation as given and only chooses labels.
+    That is fine for a writer who lifts cleanly between letters and wrong for
+    everyone else: the pause between two joined letters is indistinguishable
+    from a pause inside one letter, so a gap-based segmenter reads ``the`` as a
+    single three-stroke character and there is no label that fits.
+
+    This searches segmentation and labelling together. The state is how many
+    strokes have been consumed; each move claims the next one to
+    ``max_strokes_per_char`` strokes as one character and pays what the matcher
+    charges for the best label over that span. The lexicon prunes the search
+    rather than merely rescoring the end of it, which is what makes the whole
+    thing affordable -- a partial hypothesis that is not a prefix of any word
+    still survives, but carries the out-of-vocabulary penalty and rarely stays
+    on the beam.
+
+    ``build_features(i, j)`` must return the feature block for strokes ``i:j``,
+    or an empty array when that span cannot be reconstructed. It is called
+    O(n * max_strokes_per_char) times, so the caller should cache if
+    reconstruction is expensive.
+    """
+    if n_strokes <= 0:
+        return []
+
+    # beams[i] = hypotheses having consumed exactly i strokes.
+    beams: list[list[_Beam]] = [[] for _ in range(n_strokes + 1)]
+    beams[0] = [_Beam(text="", cost=0.0, node=lexicon)]
+
+    for i in range(n_strokes):
+        if not beams[i]:
+            continue
+
+        for span in range(1, min(max_strokes_per_char, n_strokes - i) + 1):
+            features = build_features(i, i + span)
+            if features is None or features.shape[0] == 0:
+                continue
+
+            candidates = matcher.rank(features, span, top_k=4)
+            if not candidates:
+                continue
+
+            # Charge per stroke consumed, not per character emitted. Summing a
+            # flat per-character cost makes a segmentation look cheaper simply
+            # for producing fewer characters, because it pays fewer terms --
+            # which drives the search straight to the coarsest split available
+            # and turns "look" into three merged blobs. Weighting by span means
+            # every path across the same strokes pays over the same total, so
+            # they are actually comparable.
+            for beam in beams[i]:
+                for cand in candidates:
+                    node = beam.node.walk(cand.label) if beam.node is not None else None
+                    penalty = 0.0 if node is not None else oov_penalty
+                    beams[i + span].append(
+                        _Beam(
+                            text=beam.text + cand.label,
+                            cost=beam.cost + (cand.cost + penalty) * span,
+                            node=node,
+                        )
+                    )
+
+        # Prune every index this step could have written to, not just the next
+        # one, or a long span pushes an unbounded list onto a far index.
+        for j in range(i + 1, min(i + max_strokes_per_char, n_strokes) + 1):
+            if beams[j]:
+                beams[j].sort(key=lambda b: b.cost)
+                del beams[j][beam_width:]
+
+    final = beams[n_strokes]
+    if not final:
+        return []
+
+    results = []
+    for beam in final:
+        complete = beam.node is not None and beam.node.is_word
+        # Report mean cost per stroke, so a caller can compare words of
+        # different lengths and so the figure means the same thing as the
+        # per-character costs decode_word returns.
+        cost = beam.cost / n_strokes - (beam.node.logprior if complete else 0.0)
+        results.append(WordHypothesis(text=beam.text, cost=cost, in_lexicon=complete))
+
+    results.sort(key=lambda h: h.cost)
+    return results[:beam_width]
