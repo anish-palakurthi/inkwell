@@ -99,7 +99,7 @@ needs no training data, and enrolling a writer is just storing their strokes.
 ```
 pip install -e .            # core, numpy only
 pip install -e '.[ble]'     # add the Bluetooth transport (bleak)
-pip install -e '.[dev]'     # add pytest
+pip install -e '.[dev]'     # pytest, pytest-cov, ruff
 ```
 
 Injection backends: macOS needs `pyobjc-framework-Quartz` and Accessibility
@@ -111,10 +111,16 @@ it just types into an in-memory buffer instead of a real field.
 
 ```
 pytest
+ruff check inkwell tests
 ```
 
 No hardware required; the suite drives a simulated pen that emits the same
-protocol frames as the real device.
+protocol frames as the real device. Coverage is collected by default.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and patches are welcome;
+a recorded session is the most useful attachment.
 
 ## Status
 

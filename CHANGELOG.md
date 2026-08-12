@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-08-12
+
+Joint segmentation-and-labelling search, off by default. It helps a joining
+writer and costs a clean one about as much, so it stays opt-in until the
+matcher is stronger than DTW.
+
 ## 0.4.0 — 2026-06-14
 
 Writer enrolment from a known phrase, a quality report on the resulting
