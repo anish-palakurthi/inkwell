@@ -15,8 +15,9 @@ system and are tested by construction, not by the simulator.
 
 Please keep a change to one stage of the pipeline where you can. The stages
 are written so a reconstruction bug does not have to be hunted through the
-decoder. A test that replays a recorded session is preferred to a test that
-asserts on an intermediate array.
+decoder. Prefer a test that replays a session under `tests/fixtures/` (or a
+new simulator recording) over one that asserts on an intermediate array.
+Hardware captures belong in `captures/`, which is not committed.
 
 Open a pull request against `main`. The CI matrix is Python 3.10, 3.11, and
 3.12.

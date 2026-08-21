@@ -67,6 +67,11 @@ inkwell --stats replay capture.jsonl                            # re-run it
 inkwell --inject auto live --record session.jsonl               # a real pen
 ```
 
+Two simulator captures are checked in under [`tests/fixtures/`](tests/fixtures/)
+so replay and enrolment do not depend on generating a session first. They are
+labelled `meta.source = simulate`. Live BLE recordings are not in this
+repository; write those under `captures/` (gitignored).
+
 ## Recognition quality
 
 The shipped alphabet is geometric letter prototypes, not samples of anyone's
@@ -119,13 +124,15 @@ protocol frames as the real device. Coverage is collected by default.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and patches are welcome;
-a recorded session is the most useful attachment.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and patches are welcome.
+A recorded session — simulator or hardware — is the most useful attachment.
 
 ## Status
 
-Working end to end against the simulator and against captured sessions, with CI
-on Python 3.10 through 3.12.
+Working end to end against the simulator and against the checked-in simulator
+captures in `tests/fixtures/`. Recognition numbers above are from a simulated
+hand, not from a physical writer. GitHub Actions runs the suite on Python
+3.10–3.12.
 
 Open problems, in rough order of how much they would buy:
 
